@@ -26,6 +26,11 @@ interface SkillSeedFile {
 
 const skillSeed = sartarSkills as SkillSeedFile;
 
+export function createSkillId(): string {
+  return globalThis.crypto?.randomUUID?.() ??
+    `skill-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+}
+
 export function createDefaultSkills(): CharacterSkillRecord[] {
   const defaults: CharacterSkillRecord[] = [];
 
@@ -43,6 +48,7 @@ export function createDefaultSkills(): CharacterSkillRecord[] {
           : group;
 
       defaults.push({
+        id: createSkillId(),
         name: item.name,
         group: actualGroup,
         baseRule: item.base,
@@ -66,6 +72,7 @@ export function normalizeSkills(
   return sortSkills(
     skills.map((skill) => ({
       ...skill,
+      id: skill.id ?? createSkillId(),
       experienceCheck: skill.experienceCheck ?? false,
     })),
   );
@@ -83,15 +90,13 @@ export function createImportedSkills(
     importedSkills.map((skill) => {
       const defaultSkill = defaultsByKey.get(skillKey(skill.groupName, skill.name));
       const baseRule = defaultSkill?.baseRule ?? "0";
-      const baseValue =
-        defaultSkill ? getSkillBaseValue(character, defaultSkill.baseRule) : 0;
-      const groupBonus = getSkillGroupBonus(character, skill.groupName);
 
       return {
+        id: createSkillId(),
         name: skill.name,
         group: skill.groupName,
         baseRule,
-        modifier: skill.percentage - (baseValue + groupBonus),
+        modifier: getSkillModifierForValue(character, { baseRule, group: skill.groupName }, skill.percentage),
         isCustom: defaultSkill ? false : skill.isCustom,
         experienceCheck: skill.experienceCheck ?? false,
       };
@@ -128,6 +133,14 @@ export function getSkillEffectiveValue(
       getSkillGroupBonus(character, skill.group) +
       skill.modifier,
   );
+}
+
+export function getSkillModifierForValue(
+  character: Character,
+  skill: Pick<CharacterSkillRecord, "baseRule" | "group">,
+  value: number,
+): number {
+  return value - getSkillBaseValue(character, skill.baseRule) - getSkillGroupBonus(character, skill.group);
 }
 
 export function getSkillGroupTitle(group: SkillGroupName): string {

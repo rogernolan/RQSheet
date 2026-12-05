@@ -28,6 +28,7 @@ describe("BGG character export", () => {
       ],
       skills: [
         {
+          id: "dodge",
           name: "Dodge",
           group: "agility",
           baseRule: "DEXx2",

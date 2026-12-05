@@ -6,6 +6,7 @@ import type {
 } from "@/domain/import/types";
 
 export interface CharacterSkillRecord {
+  id: string;
   name: string;
   group: SkillGroupName;
   baseRule: string;

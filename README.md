@@ -58,6 +58,8 @@ npm run lint
 npm run build
 ```
 
+With Google Chrome installed, run `npm run test:chrome` to exercise skill editing and check the saved sheet after reload.
+
 ## Project Structure
 
 ```txt

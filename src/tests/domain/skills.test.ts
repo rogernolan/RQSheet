@@ -57,6 +57,7 @@ describe("skills domain helpers", () => {
     expect(dodge).toBeTruthy();
     expect(getSkillEffectiveValue(character, dodge!)).toBe(55);
     expect(moonLore).toEqual({
+      id: expect.any(String),
       name: "Moon Lore",
       group: "knowledge",
       baseRule: "0",
@@ -90,5 +91,7 @@ describe("skills domain helpers", () => {
     ]);
 
     expect(skills[0]?.experienceCheck).toBe(false);
+    expect(skills[0]?.id).toEqual(expect.any(String));
+    expect(normalizeSkills(skills)).toEqual(skills);
   });
 });

@@ -21,6 +21,9 @@ import {
 import { parseTextImport } from "@/domain/import/pipeline";
 import { reviewImportResult } from "@/domain/import/types";
 import {
+  createSkillId,
+  getGroupedSkills,
+  getSkillModifierForValue,
   getSkillEffectiveValue,
   getSkillGroupBonus,
   getSkillGroupOrder,
@@ -1015,6 +1018,8 @@ function IdentityCard({
   );
 }
 
+type SkillDraft = Partial<Pick<CharacterSkillRecord, "name" | "modifier" | "experienceCheck">>;
+
 function SkillsList({
   character,
   onSaveCharacter,
@@ -1026,14 +1031,13 @@ function SkillsList({
   searchText: string;
   onSearchTextChange: (value: string) => void;
 }) {
-  type GroupedSkillEntry = { skill: CharacterSkillRecord; index: number };
   const [skillDrafts, setSkillDrafts] = useState<
-    Record<string, { name?: string; value?: string; experienceCheck?: boolean }>
+    Record<string, SkillDraft>
   >({});
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(
     () => Object.fromEntries(getSkillGroupOrder().map((group) => [group, false])),
   );
-  const lastSavedSkillsRef = useRef("");
+  const pendingSkillSave = useRef<number | undefined>(undefined);
   const leftColumnGroups = useMemo(
     () => ["agility", "manipulation", "perception", "communication"] as const,
     [],
@@ -1048,8 +1052,35 @@ function SkillsList({
     [leftColumnGroupSet],
   );
 
-  async function handleAddSkill(group: ReturnType<typeof getSkillGroupOrder>[number]) {
+  const editedSkills = useMemo(
+    () => character.skills.map((skill) => {
+      const draft = skillDrafts[skill.id];
+      if (!draft) return skill;
+
+      const edited = { ...skill, ...draft };
+      if (
+        edited.name === skill.name &&
+        edited.modifier === skill.modifier &&
+        edited.experienceCheck === skill.experienceCheck
+      ) {
+        return skill;
+      }
+      return edited;
+    }),
+    [character.skills, skillDrafts],
+  );
+
+  function updateSkillDraft(id: string, patch: SkillDraft) {
+    setSkillDrafts((current) => ({
+      ...current,
+      [id]: { ...current[id], ...patch },
+    }));
+  }
+
+  async function handleAddSkill(group: CharacterSkillRecord["group"]) {
+    window.clearTimeout(pendingSkillSave.current);
     const nextSkill: CharacterSkillRecord = {
+      id: createSkillId(),
       name: "New Skill",
       group,
       baseRule: "0",
@@ -1057,110 +1088,33 @@ function SkillsList({
       isCustom: true,
       experienceCheck: false,
     };
-
-    await onSaveCharacter({
-      ...character,
-      skills: [...character.skills, nextSkill],
-    });
+    await onSaveCharacter({ ...character, skills: [...editedSkills, nextSkill] });
   }
 
-  async function handleDeleteSkill(targetIndex: number) {
+  async function handleDeleteSkill(id: string) {
+    window.clearTimeout(pendingSkillSave.current);
     await onSaveCharacter({
       ...character,
-      skills: character.skills.filter((_, index) => index !== targetIndex),
+      skills: editedSkills.filter((skill) => skill.id !== id),
     });
-    setSkillDrafts({});
   }
 
   useEffect(() => {
-    const nextSkills = character.skills.map((skill, index) => {
-      const draft = skillDrafts[skillDraftKey(index)];
-      const nextValue = parseNumberDraft(
-        draft?.value ?? "",
-        getSkillEffectiveValue(character, skill),
-      );
-
-      return {
-        ...skill,
-        name: draft?.name ?? skill.name,
-        modifier:
-          nextValue -
-          (getSkillEffectiveValue(character, skill) - skill.modifier),
-        experienceCheck: draft?.experienceCheck ?? skill.experienceCheck,
-      };
-    });
-    const saveKey = JSON.stringify(
-      nextSkills.map((skill) => [skill.name, skill.group, skill.modifier, skill.experienceCheck]),
-    );
-    const currentKey = JSON.stringify(
-      character.skills.map((skill) => [skill.name, skill.group, skill.modifier, skill.experienceCheck]),
-    );
-
-    if (saveKey === currentKey || saveKey === lastSavedSkillsRef.current) {
+    if (editedSkills.every((skill, index) => skill === character.skills[index])) {
       return;
     }
 
-    const timeoutId = window.setTimeout(() => {
-      void persistAutosave(
-        () =>
-          onSaveCharacter({
-            ...character,
-            skills: nextSkills,
-          }),
-        () => {
-          lastSavedSkillsRef.current = saveKey;
-        },
-      );
+    pendingSkillSave.current = window.setTimeout(() => {
+      void onSaveCharacter({ ...character, skills: editedSkills });
     }, 250);
 
-    return () => window.clearTimeout(timeoutId);
-  }, [character, onSaveCharacter, skillDrafts]);
+    return () => window.clearTimeout(pendingSkillSave.current);
+  }, [character, editedSkills, onSaveCharacter]);
 
-  const groupedSkills = useMemo(() => {
-    const query = searchText.trim().toLocaleLowerCase();
-    const grouped = Object.fromEntries(
-      getSkillGroupOrder().map((group) => [group, [] as GroupedSkillEntry[]]),
-    ) as Record<
-      ReturnType<typeof getSkillGroupOrder>[number],
-      GroupedSkillEntry[]
-    >;
-
-    const nextSkills = character.skills.map((skill, index) => {
-      const draft = skillDrafts[skillDraftKey(index)];
-      const nextValue = parseNumberDraft(
-        draft?.value ?? "",
-        getSkillEffectiveValue(character, skill),
-      );
-
-      return {
-        skill: {
-          ...skill,
-          name: draft?.name ?? skill.name,
-          modifier:
-            nextValue -
-            (getSkillEffectiveValue(character, skill) - skill.modifier),
-          experienceCheck: draft?.experienceCheck ?? skill.experienceCheck,
-        },
-        index,
-      };
-    });
-
-    for (const entry of nextSkills) {
-      if (
-        query.length > 0 &&
-        entry.skill.name.toLocaleLowerCase().includes(query) === false
-      ) {
-        continue;
-      }
-      grouped[entry.skill.group].push(entry);
-    }
-
-    for (const group of getSkillGroupOrder()) {
-      grouped[group].sort((lhs, rhs) => lhs.skill.name.localeCompare(rhs.skill.name));
-    }
-
-    return grouped;
-  }, [character, searchText, skillDrafts]);
+  const groupedSkills = useMemo(
+    () => getGroupedSkills({ ...character, skills: editedSkills }, searchText),
+    [character, editedSkills, searchText],
+  );
 
   return (
     <section className="pt-2">
@@ -1197,19 +1151,10 @@ function SkillsList({
                     [group]: !current[group],
                   }))
                 }
-                skillDrafts={skillDrafts}
                 skills={skills}
                 onAddSkill={() => void handleAddSkill(group)}
-                onDeleteSkill={(index) => void handleDeleteSkill(index)}
-                onUpdateSkillDraft={(index, patch) =>
-                  setSkillDrafts((current) => ({
-                    ...current,
-                    [skillDraftKey(index)]: {
-                      ...current[skillDraftKey(index)],
-                      ...patch,
-                    },
-                  }))
-                }
+                onDeleteSkill={handleDeleteSkill}
+                onUpdateSkillDraft={updateSkillDraft}
               />
             );
           })}
@@ -1235,19 +1180,10 @@ function SkillsList({
                     [group]: !current[group],
                   }))
                 }
-                skillDrafts={skillDrafts}
                 skills={skills}
                 onAddSkill={() => void handleAddSkill(group)}
-                onDeleteSkill={(index) => void handleDeleteSkill(index)}
-                onUpdateSkillDraft={(index, patch) =>
-                  setSkillDrafts((current) => ({
-                    ...current,
-                    [skillDraftKey(index)]: {
-                      ...current[skillDraftKey(index)],
-                      ...patch,
-                    },
-                  }))
-                }
+                onDeleteSkill={handleDeleteSkill}
+                onUpdateSkillDraft={updateSkillDraft}
               />
             );
           })}
@@ -1265,7 +1201,6 @@ function SkillGroupSection({
   onAddSkill,
   onDeleteSkill,
   onUpdateSkillDraft,
-  skillDrafts,
   skills,
 }: {
   character: Character;
@@ -1273,13 +1208,9 @@ function SkillGroupSection({
   group: ReturnType<typeof getSkillGroupOrder>[number];
   onToggle: () => void;
   onAddSkill: () => void;
-  onDeleteSkill: (index: number) => void;
-  onUpdateSkillDraft: (
-    index: number,
-    patch: { name?: string; value?: string; experienceCheck?: boolean },
-  ) => void;
-  skillDrafts: Record<string, { name?: string; value?: string; experienceCheck?: boolean }>;
-  skills: Array<{ skill: CharacterSkillRecord; index: number }>;
+  onDeleteSkill: (id: string) => void;
+  onUpdateSkillDraft: (id: string, patch: SkillDraft) => void;
+  skills: CharacterSkillRecord[];
 }) {
   return (
     <section>
@@ -1307,61 +1238,42 @@ function SkillGroupSection({
           </div>
           {skills.length > 0 ? (
             <div className="divide-y divide-panel-border/30">
-              {skills.map(({ skill, index }) => (
+              {skills.map((skill) => (
                 <div
-                  key={`${group}-${index}`}
+                  key={skill.id}
                   className="grid grid-cols-[minmax(0,1fr)_52px_36px_22px_20px] items-center gap-2 py-1 text-sm"
                 >
                   <input
                     className="min-h-6 min-w-0 rounded-[4px] bg-black/[0.025] px-1.5 py-0 text-stone-700 outline-none dark:bg-white/[0.035] dark:text-stone-200"
                     onChange={(event) =>
-                      onUpdateSkillDraft(index, {
+                      onUpdateSkillDraft(skill.id, {
                         name: event.target.value,
                       })
                     }
                     title={skill.name}
-                    value={skillDrafts[skillDraftKey(index)]?.name ?? skill.name}
+                    value={skill.name}
                   />
                   <input
                     className="min-h-6 rounded-[4px] bg-black/[0.025] px-1 py-0 text-right font-semibold tabular-nums outline-none dark:bg-white/[0.035]"
                     inputMode="numeric"
-                    onChange={(event) =>
-                      onUpdateSkillDraft(index, {
-                        value: event.target.value,
-                        experienceCheck:
-                          skillDrafts[skillDraftKey(index)]?.experienceCheck ??
-                          skill.experienceCheck,
-                      })
-                    }
-                    value={
-                      formatTwoDigitNumber(
-                        parseNumberDraft(
-                          skillDrafts[skillDraftKey(index)]?.value ??
-                            String(getSkillEffectiveValue(character, skill)),
-                          getSkillEffectiveValue(character, skill),
-                        ),
-                      )
-                    }
+                    onChange={(event) => {
+                      const percentage = parseNumberDraft(
+                        event.target.value,
+                        getSkillEffectiveValue(character, skill),
+                      );
+                      onUpdateSkillDraft(skill.id, {
+                        modifier: getSkillModifierForValue(character, skill, percentage),
+                      });
+                    }}
+                    value={formatTwoDigitNumber(getSkillEffectiveValue(character, skill))}
                   />
-                  <DerivedChanceStack
-                    value={parseNumberDraft(
-                      skillDrafts[skillDraftKey(index)]?.value ??
-                        String(getSkillEffectiveValue(character, skill)),
-                      getSkillEffectiveValue(character, skill),
-                    )}
-                  />
+                  <DerivedChanceStack value={getSkillEffectiveValue(character, skill)} />
                   <div className="flex justify-center">
                     <input
-                      checked={Boolean(
-                        skillDrafts[skillDraftKey(index)]?.experienceCheck ??
-                          skill.experienceCheck,
-                      )}
+                      checked={skill.experienceCheck}
                       className="h-3.5 w-3.5 rounded border-panel-border"
                       onChange={(event) =>
-                        onUpdateSkillDraft(index, {
-                          value:
-                            skillDrafts[skillDraftKey(index)]?.value ??
-                            String(getSkillEffectiveValue(character, skill)),
+                        onUpdateSkillDraft(skill.id, {
                           experienceCheck: event.target.checked,
                         })
                       }
@@ -1371,7 +1283,7 @@ function SkillGroupSection({
                   <button
                     aria-label={`Delete ${skill.name}`}
                     className="text-center text-xs text-stone-400 transition hover:text-stone-700 dark:hover:text-stone-200"
-                    onClick={() => onDeleteSkill(index)}
+                    onClick={() => onDeleteSkill(skill.id)}
                     type="button"
                   >
                     ×
@@ -1395,10 +1307,6 @@ function SkillGroupSection({
       )}
     </section>
   );
-}
-
-function skillDraftKey(index: number): string {
-  return String(index);
 }
 
 function formatSignedPercentage(value: number): string {
